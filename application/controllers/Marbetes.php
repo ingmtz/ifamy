@@ -299,8 +299,8 @@ class Marbetes extends CI_Controller {
             $kind=$this->field('kind',20);
             if(!in_array($kind,array('inventory','locations','rawtype'),true))throw new DomainException('Invalid import type.');
             if(!isset($_FILES['file']) || $_FILES['file']['error']!==UPLOAD_ERR_OK || $_FILES['file']['size']>20*1024*1024 || strtolower(pathinfo($_FILES['file']['name'],PATHINFO_EXTENSION))!=='xlsx')throw new DomainException('Choose an XLSX file, maximum 20 MB.');
-            $this->load->library('tags_import');$records=$this->tags_import->parse($_FILES['file']['tmp_name'],$kind);
-            return $this->tags_model->importRows($kind,$records,(int)$this->user['Id'],$cid);
+            $this->load->library('tags_import');$records=$this->tags_import->parse($_FILES['file']['tmp_name'],$kind,$locationSummary);
+            return $this->tags_model->importRows($kind,$records,(int)$this->user['Id'],$cid,$locationSummary);
         });
     }
     public function createrange() {

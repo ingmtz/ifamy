@@ -136,13 +136,24 @@ class Pits_tags_model extends CI_Model {
             return array('rows'=>$rows,'totals'=>$totals,'round'=>true,'numeric'=>array_merge($numeric,array('Unit Price USD')));
         }
         if($kind==='progress') {
-            $units=$this->rows("SELECT tag TAG,GROUP_CONCAT(DISTINCT itemcode ORDER BY itemcode SEPARATOR ' / ') `Item Code`,
-              GROUP_CONCAT(DISTINCT COALESCE(description,'') ORDER BY description SEPARATOR ' / ') Description,
-              GROUP_CONCAT(DISTINCT warehouse ORDER BY warehouse SEPARATOR ' / ') WAREHOUSE,
-              GROUP_CONCAT(DISTINCT area ORDER BY area SEPARATOR ' / ') AREA,
-              GROUP_CONCAT(DISTINCT COALESCE(area_description,'') ORDER BY area_description SEPARATOR ' / ') `Area Description`,
-              MIN(CASE WHEN status='Used' THEN 1 ELSE 0 END) captured
-              FROM tags WHERE tag IS NOT NULL AND TRIM(tag)<>'' AND COALESCE(status,'')<>'Voided' GROUP BY tag");
+            $areaDescription="COALESCE(CASE WHEN a.wh IS NOT NULL THEN a.description WHEN w.description_count=1 THEN w.description WHEN COALESCE(w.description_count,0)=0 THEN s.area_description END,NULLIF(TRIM(h.area_description),''))";
+            $units=$this->rows("SELECT h.tag TAG,GROUP_CONCAT(DISTINCT h.itemcode ORDER BY h.itemcode SEPARATOR ' / ') `Item Code`,
+              GROUP_CONCAT(DISTINCT COALESCE(h.description,'') ORDER BY h.description SEPARATOR ' / ') Description,
+              GROUP_CONCAT(DISTINCT h.warehouse ORDER BY h.warehouse SEPARATOR ' / ') WAREHOUSE,
+              GROUP_CONCAT(DISTINCT h.area ORDER BY h.area SEPARATOR ' / ') AREA,
+              COALESCE(GROUP_CONCAT(DISTINCT $areaDescription ORDER BY $areaDescription SEPARATOR ' / '),'') `Area Description`,
+              MIN(CASE WHEN h.status='Used' THEN 1 ELSE 0 END) captured
+              FROM tags h LEFT JOIN (
+                SELECT wh,area,GROUP_CONCAT(DISTINCT NULLIF(TRIM(area_description),'') ORDER BY TRIM(area_description) SEPARATOR ' / ') description
+                FROM locations GROUP BY wh,area
+              ) a ON a.wh=h.warehouse AND a.area=h.area
+              LEFT JOIN (
+                SELECT wh,MIN(NULLIF(TRIM(area_description),'')) description,
+                  COUNT(DISTINCT NULLIF(TRIM(area_description),'')) description_count
+                FROM locations GROUP BY wh
+              ) w ON w.wh=h.warehouse
+              LEFT JOIN pits_location_summary s ON s.wh=CONVERT(h.warehouse USING utf8mb3) COLLATE utf8mb3_general_ci
+              WHERE h.tag IS NOT NULL AND TRIM(h.tag)<>'' AND COALESCE(h.status,'')<>'Voided' GROUP BY h.tag");
             $groups=array();$tot=array('WAREHOUSE'=>'TOTAL','AREA'=>'','Area Description'=>'','TAGs'=>0,'Captured'=>0,'Pending'=>0);
             foreach($units as $u) {
                 $key=json_encode(array($u['WAREHOUSE'],$u['AREA'],$u['Area Description']));
@@ -154,8 +165,10 @@ class Pits_tags_model extends CI_Model {
         }
         if($kind==='total') $rows=$this->rows("SELECT h.tag TAG,h.itemcode `Item Code`,COALESCE(NULLIF(h.description,''),m.description,'') Description,h.Id,h.qty Quantity,
             COALESCE(m.cost_price,0) `Unit Price USD`,h.qty*COALESCE(m.cost_price,0) `Amount USD`,h.warehouse WAREHOUSE,h.area AREA,
-            COALESCE(h.area_description,'') `Area Description`,h.location Location,h.datetimecaptured `Captured At`,u.name `Captured By`
+            COALESCE(h.area_description,'') `Area Description`,h.location Location,h.datetimecaptured `Captured At`,u.name `Captured By`,COALESCE(a.audit_count,0) `Audit counter`
             FROM tags h LEFT JOIN (SELECT itemcode,MAX(description) description,MAX(type) type,MAX(cost_price) cost_price FROM masterdata GROUP BY itemcode) m ON m.itemcode=h.itemcode
+            LEFT JOIN (SELECT tag,COUNT(*) audit_count FROM pits_tag_audits GROUP BY tag) a
+              ON a.tag=CONVERT(h.tag USING utf8mb3) COLLATE utf8mb3_general_ci
             LEFT JOIN users u ON u.Id=h.iduser WHERE h.status='Used' ORDER BY h.tag,h.Id");
         elseif($kind==='audit') $rows=$this->rows('SELECT a.id,a.tag TAG,a.warehouse WAREHOUSE,a.location Location,a.result Result,a.observations Observations,u.name Auditor,a.created_at Date,a.snapshot Content FROM pits_tag_audits a LEFT JOIN users u ON u.Id=a.user_id ORDER BY a.id DESC');
         elseif($kind==='history') {
@@ -197,7 +210,7 @@ class Pits_tags_model extends CI_Model {
         } else throw new DomainException('Report not found.');
         return array('rows'=>$rows,'totals'=>null,'round'=>false,'numeric'=>array());
     }
-    public function importRows($kind,$records,$uid,$cid) {
+    public function importRows($kind,$records,$uid,$cid,$locationSummary=array()) {
         try {
             $this->begin(true);
             if($kind==='inventory') {
@@ -215,6 +228,10 @@ class Pits_tags_model extends CI_Model {
             } elseif($kind==='locations' || $kind==='rawtype') {
                 $table=$kind==='locations'?'locations':'rawtype';$this->q('DELETE FROM '.$table);
                 foreach($records as $r) $this->insert($table,$r);
+                if($kind==='locations') {
+                    $this->q('DELETE FROM pits_location_summary');
+                    foreach($locationSummary as $r) $this->insert('pits_location_summary',$r);
+                }
             } else throw new DomainException('Invalid import type.');
             $this->event('import','committed',null,$uid,$cid,array('kind'=>$kind,'rows'=>count($records)));
             $this->commit();

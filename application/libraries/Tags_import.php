@@ -39,20 +39,26 @@ class Tags_import {
                 throw new DomainException('Encabezado de inventario incorrecto en la columna '.chr(65+$column).'.');
         }
     }
-    public function parse($file,$kind) {
+    public function parse($file,$kind,&$locationSummary=null) {
         $zip=new ZipArchive();if($zip->open($file)!==true)throw new DomainException('Invalid XLSX archive.');
         $size=0;for($i=0;$i<$zip->numFiles;$i++)$size+=$zip->statIndex($i)['size'];$zip->close();
         if($size>150*1024*1024)throw new DomainException('Expanded file is too large.');
-        $reader=ReaderFactory::create(Type::XLSX)->setShouldPreserveEmptyRows(true);$rows=array();$master=array();
+        $reader=ReaderFactory::create(Type::XLSX)->setShouldPreserveEmptyRows(true);
+        $rows=array();$master=array();$warehouses=array();$locationSummary=array();
+        $headerColumns=0;$hasAreaSummary=false;$readingAreaSummary=false;
         try {
             $reader->open($file);
             foreach($reader->getSheetIterator() as $sheet) if($sheet->isActive()) foreach($sheet->getRowIterator() as $n=>$row) {
                 if($n===1) {
                     if($kind==='inventory')$this->validateInventoryHeader($row);
+                    $headerColumns=count($row);
+                    $hasAreaSummary=$kind==='locations' && ($row[2]??null)==='WAREHOUSE'
+                        && ($row[3]??null)==='LOCATION' && ($row[5]??null)==='AREA';
                     continue;
                 }
-                if(!array_filter($row,function($v){return $v!==null && (!is_string($v) || trim($v)!=='');}))continue;
-                if(count($rows)>=100000)throw new DomainException('Maximum 100000 rows per import.');
+                $populated=array_filter($row,function($v){return $v!==null && (!is_string($v) || trim($v)!=='');});
+                if(!$populated)continue;
+                if(count($rows)+count($locationSummary)>=100000)throw new DomainException('Maximum 100000 rows per import.');
                 if($kind==='inventory') {
                     if(count($row)<19)throw new DomainException('Inventory requires Cost Price in column S. Row '.$n);
                     $r=array('material'=>$this->text($row,2,50),'material_description'=>$this->text($row,3),'batch'=>$this->text($row,4,100),'qty'=>$this->numeric($row,5),'um'=>$this->text($row,6,5),'location'=>$this->text($row,16,50),'wh'=>$this->text($row,15,50),'cost_price'=>$this->numeric($row,18),'area'=>$this->text($row,20),'area_description'=>isset($row[21])?$this->text($row,21):'');
@@ -61,9 +67,23 @@ class Tags_import {
                     if(isset($master[$r['material']]) && $master[$r['material']]!==$signature)throw new DomainException('Conflicting description/price/UOM for item '.$r['material']);
                     $master[$r['material']]=$signature;
                 } elseif($kind==='locations') {
-                    if(count($row)<5)throw new DomainException('Locations require 5 columns.');
-                    $r=array('plant'=>$this->text($row,0),'area'=>$this->text($row,1),'wh'=>$this->text($row,2),'location'=>$this->text($row,3),'plataforma'=>$this->text($row,4,20));
-                    if($r['wh']==='' || $r['location']==='')throw new DomainException('Warehouse and location are required.');
+                    // The client workbook ends with warehouse/area summary rows in C and F.
+                    if($hasAreaSummary && $rows && array_keys($populated)===array(2,5)) {
+                        $wh=$this->text($row,2);
+                        $key=mb_strtolower($wh);
+                        if(isset($warehouses[$key]))throw new DomainException('Summary warehouse already has location rows. Row '.$n);
+                        $description=$this->text($row,5);
+                        if(isset($locationSummary[$key]) && $locationSummary[$key]['area_description']!==$description)
+                            throw new DomainException('Conflicting area descriptions for warehouse '.$wh.'. Row '.$n);
+                        $locationSummary[$key]=array('wh'=>$wh,'area_description'=>$description);
+                        $readingAreaSummary=true;
+                        continue;
+                    }
+                    if($readingAreaSummary)throw new DomainException('Unexpected row after location summary. Row '.$n);
+                    if(max($headerColumns,count($row))<5)throw new DomainException('Locations require 5 columns.');
+                    $r=array('plant'=>$this->text($row,0),'area'=>$this->text($row,1),'wh'=>$this->text($row,2),'location'=>$this->text($row,3),'plataforma'=>$this->text($row,4,20),'area_description'=>$this->text($row,5));
+                    if($r['wh']==='' || $r['location']==='')throw new DomainException('Warehouse and location are required. Row '.$n);
+                    $warehouses[mb_strtolower($r['wh'])]=true;
                 } elseif($kind==='rawtype') {
                     if(count($row)<4)throw new DomainException('Raw Type requires 4 columns.');
                     $r=array('material'=>$this->text($row,0),'material2'=>$this->text($row,1),'type_raw'=>$this->text($row,2),'general'=>$this->text($row,3));
