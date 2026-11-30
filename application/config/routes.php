@@ -13,4 +13,8 @@ $route['api/report/(:any)']='batch/report/$1';
 $route['export/(:any)']='batch/export/$1';
 // Fail closed: no legacy TAG, BATCH, Openbox, upload or AJAX endpoints in BATCH.
 $route['api/schedule']='batch/schedule';
+$route['users']='batch/userCatalog';
+$route['users/new']='batch/userCatalog/new';
+$route['users/edit/(:num)']='batch/userCatalog/edit/$1';
+$route['users/deactivate/(:num)']='batch/userCatalog/deactivate/$1';
 $route['(.+)']='batch/missing';
