@@ -66,6 +66,122 @@ class Marbetes extends CI_Controller {
         if(!$this->requireUser($roles))return;
         $this->load->view('tags_app',array('page'=>$page,'user'=>$this->user));
     }
+    public function userCatalog($action='list', $id=null) {
+        if (!$this->user) {
+            if ($this->input->method() === 'get') {
+                redirect('login');
+                return;
+            }
+            $this->requireUser(array(3));
+            return;
+        }
+        if (!$this->requireUser(array(3))) return;
+
+        $method = $this->input->method();
+        if (!in_array($method, array('get', 'post'), true)
+            || ($action === 'list' && $method !== 'get')
+            || ($action === 'deactivate' && $method !== 'post')) {
+            $this->output->set_header('Allow: ' . ($action === 'list' ? 'GET' : ($action === 'deactivate' ? 'POST' : 'GET, POST')));
+            show_error('Método no permitido.', 405);
+            return;
+        }
+
+        $this->load->model('pits_users_model', 'catalog');
+        $profiles = array(1 => 'Analista', 2 => 'Capturista', 3 => 'Administrador');
+        $actorId = (string)$this->user['Id'];
+        $account = $id === null ? null : $this->catalog->activeUser($id);
+        if ($id !== null && !$account) {
+            show_404();
+            return;
+        }
+        $form = $account ?: array('name' => '', 'username' => '', 'idprofile' => 2);
+        $error = '';
+        if ($method === 'post') {
+            try {
+                if ($action === 'deactivate' && $this->input->post('confirm') !== '1') {
+                    throw new DomainException('Confirma la desactivación de la cuenta.');
+                }
+                $data = array();
+                if ($action !== 'deactivate') {
+                    foreach (array('name', 'username', 'idprofile') as $key) {
+                        $value = $this->input->post($key);
+                        $form[$key] = is_string($value) ? trim($value) : '';
+                    }
+                    foreach (array('name' => 'Nombre', 'username' => 'Usuario') as $key => $label) {
+                        if ($form[$key] === '' || mb_strlen($form[$key]) > 200
+                            || !preg_match('/^[^\x00-\x1F\x7F]+$/u', $form[$key])) {
+                            throw new DomainException($label . ': introduce de 1 a 200 caracteres válidos.');
+                        }
+                        $data[$key] = $form[$key];
+                    }
+                    if (!in_array($form['idprofile'], array('1', '2', '3'), true)) {
+                        throw new DomainException('Selecciona un perfil válido.');
+                    }
+                    $data['idprofile'] = (int)$form['idprofile'];
+                    $password = $this->input->post('password');
+                    if ($action === 'new' || ($password !== '' && $password !== null)) {
+                        if (!is_string($password) || strlen($password) < 8 || strlen($password) > 72
+                            || strpos($password, "\0") !== false) {
+                            throw new DomainException('La contraseña debe tener entre 8 y 72 bytes.');
+                        }
+                        $data['password'] = password_hash($password, PASSWORD_BCRYPT);
+                        if (!$data['password']) {
+                            throw new RuntimeException('User password hashing failed.');
+                        }
+                    }
+                }
+
+                $result = $this->catalog->withWriteLock(function () use ($actorId, $account, $action, $data) {
+                    $actor = $this->catalog->activeUser($actorId);
+                    if (!$actor || (int)$actor['idprofile'] !== 3) return 403;
+                    $targetId = $account ? (string)$account['Id'] : null;
+                    if ($targetId !== null && !$this->catalog->activeUser($targetId)) return 404;
+                    if ($targetId === $actorId && ($action === 'deactivate' || $data['idprofile'] !== 3)) {
+                        throw new DomainException('No puedes desactivar tu cuenta ni quitarle el perfil de administrador.');
+                    }
+                    if ($action === 'deactivate') {
+                        $this->catalog->deactivate($targetId);
+                    } else {
+                        $this->catalog->save($targetId, $data);
+                    }
+                    return 200;
+                });
+                if ($result !== 200) {
+                    show_error($result === 403 ? 'Acceso denegado.' : 'La cuenta ya no está activa.', $result);
+                    return;
+                }
+                $messages = array('new' => 'Cuenta creada.', 'edit' => 'Cuenta actualizada.', 'deactivate' => 'Cuenta desactivada.');
+                $this->session->set_flashdata('user_catalog_message', $messages[$action]);
+                redirect('users', 'location', 303);
+                return;
+            } catch (DomainException $e) {
+                $this->output->set_status_header(422);
+                $error = $e->getMessage();
+            } catch (UnexpectedValueException $e) {
+                $this->output->set_status_header(409);
+                $error = $e->getMessage();
+            } catch (Throwable $e) {
+                log_message('error', 'User catalog write failed: ' . $e->getMessage());
+                $this->output->set_status_header(500);
+                $error = 'No se pudo confirmar el cambio. Revisa el catálogo antes de reintentar.';
+            }
+        }
+
+        $this->load->view('tags_app', array(
+            'page' => 'users',
+            'user' => $this->user,
+            'userCatalog' => array(
+                'action' => $action === 'deactivate' ? 'edit' : $action,
+                'profiles' => $profiles,
+                'accounts' => $action === 'list' ? $this->catalog->activeUsers() : array(),
+                'account' => $account,
+                'form' => $form,
+                'error' => $error,
+                'message' => $this->session->flashdata('user_catalog_message'),
+            ),
+        ));
+    }
+
     public function lookup() {
         if(!$this->requireUser() || !$this->post())return;
         $this->operation(function($cid){ return $this->tags_model->inspect($this->field('tag',20)); });
