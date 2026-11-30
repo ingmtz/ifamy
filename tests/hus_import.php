@@ -66,7 +66,13 @@ try {
         'Recognized inventory headings, date in ignored J, zero quantity and identifiers with leading zeros');
 
     workbook($path, [$header, ['', '', ''], array_replace($data, [6=>'invalid'])]);
-    rejects($parser, $path, 'inventory', 'Invalid quantity/price at column 7');
+    rejects($parser, $path, 'inventory', 'celda G3. Valor inválido para la cantidad');
+
+    workbook($path, [$header, array_replace($data, [6=>''])]);
+    rejects($parser, $path, 'inventory', 'celda G2. Falta la cantidad.');
+
+    workbook($path, [$header, $data, array_replace($data, [19=>3])]);
+    rejects($parser, $path, 'inventory', 'celda T3. El costo unitario difiere de T2');
 
     $locations = ['PLANT', 'AREA', 'WAREHOUSE', 'LOCATION', 'AbsEntry', 'AREA'];
     $location = ['PLANT-1', 'AREA-1', 'WH-1', '0003', '0004'];
@@ -78,10 +84,13 @@ try {
         'Locations import description from F and preserve codes while skipping the trailing summary');
 
     workbook($path, [$locations, $location, ['', '', 'WH-1', '', '', 'AREA-1']]);
-    rejects($parser, $path, 'locations', 'Warehouse and location are required. Row 3');
+    rejects($parser, $path, 'locations', 'celda C3. El almacén del resumen ya tiene filas de locaciones.');
+
+    workbook($path, [$locations, array_replace($location, [3=>''])]);
+    rejects($parser, $path, 'locations', 'celda D2. Falta la locación.');
 
     workbook($path, [$locations, $location, $summary, $location]);
-    rejects($parser, $path, 'locations', 'Unexpected row after location summary. Row 4');
+    rejects($parser, $path, 'locations', 'fila 4. Mueve esta fila');
 
     $locationHeader = array_slice($locations, 0, 5);
     $locationWithoutPlatform = array_slice($location, 0, 4);
@@ -98,10 +107,10 @@ try {
         && $rows[1]['general'] === 'GENERAL', 'Category with the original header accepts a missing General cell');
 
     workbook($path, [array_slice($locationHeader, 0, 4), $locationWithoutPlatform], true);
-    rejects($parser, $path, 'locations', 'Locations require 5 columns.');
+    rejects($parser, $path, 'locations', 'columna E. Falta la columna AbsEntry');
 
     workbook($path, [array_slice($categoryHeader, 0, 3), ['000042', 'M2', 'CLASE']], true);
-    rejects($parser, $path, 'rawtype', 'Raw Type requires 4 columns.');
+    rejects($parser, $path, 'rawtype', 'columna D. Falta la columna GENERAL');
 } finally {
     if (is_file($path)) unlink($path);
 }
