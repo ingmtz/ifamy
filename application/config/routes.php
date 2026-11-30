@@ -13,4 +13,8 @@ $route['api/report/(:any)']='hus/report/$1';
 $route['export/(:any)']='hus/export/$1';
 // Fail closed: no legacy TAG, BATCH, Openbox, upload or AJAX endpoints in HUS.
 $route['api/schedule']='hus/schedule';
+$route['users']='hus/userCatalog';
+$route['users/new']='hus/userCatalog/new';
+$route['users/edit/(:num)']='hus/userCatalog/edit/$1';
+$route['users/deactivate/(:num)']='hus/userCatalog/deactivate/$1';
 $route['(.+)']='hus/missing';
