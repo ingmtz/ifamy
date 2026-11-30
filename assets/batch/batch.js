@@ -15,12 +15,14 @@ function table(rows,container,meta={},editable=false){
  container.replaceChildren();
  if(!rows.length){const p=document.createElement('p');p.className='empty';p.textContent='Sin registros.';container.append(p);return;}
  const wrap=document.createElement('div');wrap.className='table-wrap';const t=document.createElement('table');
- const keys=Object.keys(rows[0]);const head=document.createElement('thead'),tr=document.createElement('tr');
- for(const k of keys){const th=document.createElement('th');th.textContent=k;tr.append(th);}if(editable){const th=document.createElement('th');th.textContent='Corrección';tr.append(th);}head.append(tr);t.append(head);
+ const keys=Object.keys(rows[0]);
+ const correctionIndex=keys.indexOf('Audit counter');
+ const head=document.createElement('thead'),tr=document.createElement('tr');
+ for(const k of keys){const th=document.createElement('th');th.textContent=k;tr.append(th);}if(editable){const th=document.createElement('th');th.textContent='Corrección';tr.insertBefore(th,tr.cells[correctionIndex]||null);}head.append(tr);t.append(head);
  const body=document.createElement('tbody');
  const show=(v,k)=>meta.round && meta.numeric.includes(k) && v!==null && v!==''?String(Math.ceil(Number(v))):String(v??'');
  const add=(row,total=false)=>{const tr=document.createElement('tr');if(total)tr.className='total';for(const k of keys){const td=document.createElement('td');const value=show(row[k],k);if(value.length>180){const details=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');summary.textContent='Ver contenido';pre.textContent=value;details.append(summary,pre);td.append(details);}else{td.textContent=value;}if(meta.numeric?.includes(k))td.className='number';tr.append(td);}
- if(editable){const td=document.createElement('td');if(!total){const b=document.createElement('button');b.className='secondary small';b.textContent='Editar';b.addEventListener('click',()=>edit(row.Id));td.append(b);}tr.append(td);}body.append(tr);};
+ if(editable){const td=document.createElement('td');if(!total){const b=document.createElement('button');b.className='secondary small';b.textContent='Editar';b.addEventListener('click',()=>edit(row.Id));td.append(b);}tr.insertBefore(td,tr.cells[correctionIndex]||null);}body.append(tr);};
  rows.forEach(r=>add(r));if(meta.totals)add(meta.totals,true);t.append(body);wrap.append(t);container.append(wrap);
 }
 async function loadReport(){
