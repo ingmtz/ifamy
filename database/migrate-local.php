@@ -24,6 +24,19 @@ if($column['column_type']!=='varchar(200)' || $column['is_nullable']!=='YES') {
     throw new RuntimeException('Unexpected HUS descriptions schema.');
 }
 echo 'hus-002: locations.area_description VARCHAR(200) NULL verified.',PHP_EOL;
+$admin->query(file_get_contents(__DIR__.'/hus-003.sql'));
+$columns=$admin->query("SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLLATION_NAME
+    FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='pits_location_summary'
+    ORDER BY ORDINAL_POSITION")->fetch_all(MYSQLI_NUM);
+$engine=$admin->query("SELECT ENGINE FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='pits_location_summary'")->fetch_row()[0];
+if($columns!==array(
+    array('wh','varchar(200)','NO','PRI','utf8mb3_general_ci'),
+    array('area_description','varchar(200)','NO','','utf8mb3_general_ci')
+) || $engine!=='InnoDB') {
+    throw new RuntimeException('Unexpected location summary schema.');
+}
+echo 'hus-003: pits_location_summary verified.',PHP_EOL;
 if(!$locations)exit(0);
 $admin->begin_transaction();
 try {

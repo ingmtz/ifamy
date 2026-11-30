@@ -16,12 +16,12 @@ class Hus_import {
         $v=$this->text($row,$i,50);
         if(!is_numeric($v)||!is_finite((float)$v)||abs((float)$v)>1e14)throw new DomainException('Invalid quantity/price at column '.($i+1));return $v;
     }
-    public function parse($file,$kind) {
+    public function parse($file,$kind,&$locationSummary=null) {
         $zip=new ZipArchive();if($zip->open($file)!==true)throw new DomainException('Invalid XLSX archive.');
         $size=0;for($i=0;$i<$zip->numFiles;$i++)$size+=$zip->statIndex($i)['size'];$zip->close();
         if($size>150*1024*1024)throw new DomainException('Expanded file is too large.');
         $reader=ReaderFactory::create(Type::XLSX)->setShouldPreserveEmptyRows(true);
-        $rows=array();$master=array();$areas=array();$warehouses=array();
+        $rows=array();$master=array();$warehouses=array();$locationSummary=array();
         $headerColumns=0;$hasAreaSummary=false;$readingAreaSummary=false;
         try {
             $reader->open($file);
@@ -34,7 +34,7 @@ class Hus_import {
                 }
                 $populated=array_filter($row,function($v){return $v!==null && (!is_string($v) || trim($v)!=='');});
                 if(!$populated)continue;
-                if(count($rows)>=100000)throw new DomainException('Maximum 100000 rows per import.');
+                if(count($rows)+count($locationSummary)>=100000)throw new DomainException('Maximum 100000 rows per import.');
                 if($kind==='inventory') {
                     if(!$rows && $n<=3) {
                         $labels=array($row[2]??null,$row[3]??null,$row[6]??null,$row[19]??null);
@@ -49,9 +49,14 @@ class Hus_import {
                     $master[$r['material']]=$signature;
                 } elseif($kind==='locations') {
                     // The client workbook ends with warehouse/area summary rows in C and F.
-                    if($hasAreaSummary && array_keys($populated)===array(2,5) && is_string($row[2])
-                        && is_string($row[5]) && !isset($warehouses[trim($row[2])])
-                        && isset($areas[trim($row[5])])) {
+                    if($hasAreaSummary && $rows && array_keys($populated)===array(2,5)) {
+                        $wh=$this->text($row,2);
+                        $key=mb_strtolower($wh);
+                        if(isset($warehouses[$key]))throw new DomainException('Summary warehouse already has location rows. Row '.$n);
+                        $description=$this->text($row,5);
+                        if(isset($locationSummary[$key]) && $locationSummary[$key]['area_description']!==$description)
+                            throw new DomainException('Conflicting area descriptions for warehouse '.$wh.'. Row '.$n);
+                        $locationSummary[$key]=array('wh'=>$wh,'area_description'=>$description);
                         $readingAreaSummary=true;
                         continue;
                     }
@@ -59,8 +64,7 @@ class Hus_import {
                     if(max($headerColumns,count($row))<5)throw new DomainException('Locations require 5 columns.');
                     $r=array('plant'=>$this->text($row,0),'area'=>$this->text($row,1),'wh'=>$this->text($row,2),'location'=>$this->text($row,3),'plataforma'=>$this->text($row,4,20),'area_description'=>$this->text($row,5));
                     if($r['wh']==='' || $r['location']==='')throw new DomainException('Warehouse and location are required. Row '.$n);
-                    $warehouses[$r['wh']]=true;
-                    if($r['area']!=='')$areas[$r['area']]=true;
+                    $warehouses[mb_strtolower($r['wh'])]=true;
                 } elseif($kind==='rawtype') {
                     if(max($headerColumns,count($row))<4)throw new DomainException('Raw Type requires 4 columns.');
                     $r=array('material'=>$this->text($row,0),'material2'=>$this->text($row,1),'type_raw'=>$this->text($row,2),'general'=>$this->text($row,3));
