@@ -15,7 +15,8 @@ Apply `database/hus-002.sql` after `hus-001.sql` in the isolated HUS schema. It 
 ## Functional surfaces
 - Capture: location + HU saves automatically. All detail rows are committed atomically. Duplicate HUs are rejected and an unconfirmed save can be checked by identifier. A location repeated across warehouses is resolved from the imported HU warehouse when unambiguous; ambiguous source data is rejected explicitly, not guessed.
 - Progress: one HU globally; grouped warehouse/area summary using the imported description from the Locations catalog plus a complete unique-HU detail table and second XLSX sheet with item descriptions.
-- Variation groups Used HU quantities by item and includes all valid capture items. The report shows one Unit Price and omits Type. Display and Excel use the same result builder. The report computes totals from unrounded values and rounds up for display and Excel, including negative values.
+- Variation reconciles imported and counted quantities by HU and item in USD. Display and Excel place the four extended totals above their columns and show monetary values to two decimal places after calculating from unrounded values.
+- HU no encontradas shows rejected capture attempts for identifiers absent at the time of the attempt. Analysts and administrators can search and export the report.
 - Total Capture: complete captured detail. Administrator-only quantity/item corrections with reason and atomic before/after history; stale edits rejected.
 - Audit: storage/location/HU content snapshot, Yes/No and notes, independent from inventory. A changed snapshot must be inspected again.
 - Type Raw Variation, operation logs and correction history use HUS data. New capture events contain the original detail rows and the logs workbook exports them on a separate sheet. Raw-type rows are deduplicated per item to prevent multiplying quantities; multiple raw-type labels stay grouped as one combined label.

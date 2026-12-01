@@ -249,9 +249,32 @@ class Hus extends CI_Controller {
         try {
             $report=$this->hus_model->report($kind);
             $this->load->library('excel');$book=new PHPExcel();$sheet=$book->getActiveSheet();$sheet->setTitle(substr('HUS '.$kind,0,31));
-            $keys=$report['rows']?array_keys($report['rows'][0]):($report['totals']?array_keys($report['totals']):array('No records'));
-            foreach($keys as $i=>$key) $sheet->setCellValueExplicitByColumnAndRow($i,1,$key,PHPExcel_Cell_DataType::TYPE_STRING);
-            $rows=$report['rows'];if($report['totals'])$rows[]=$report['totals'];
+            $columns=$report['columns'] ?? null;
+            $keys=$columns ? array_keys($columns) : ($report['rows'] ? array_keys($report['rows'][0]) : ($report['totals'] ? array_keys($report['totals']) : array('No records')));
+            $headerRow=$kind==='variation'?3:1;
+            foreach($keys as $i=>$key) {
+                $sheet->setCellValueExplicitByColumnAndRow($i,$headerRow,$columns[$key]??$key,PHPExcel_Cell_DataType::TYPE_STRING);
+                if(isset($report['groups'][$key])) {
+                    $label=$report['groups'][$key];
+                    $sheet->setCellValueExplicitByColumnAndRow($i-1,1,$label,PHPExcel_Cell_DataType::TYPE_STRING);
+                    $sheet->setCellValueExplicitByColumnAndRow($i,1,$label,PHPExcel_Cell_DataType::TYPE_STRING);
+                    $sheet->setCellValueExplicitByColumnAndRow($i,2,$report['totals'][$key],PHPExcel_Cell_DataType::TYPE_NUMERIC);
+                    $sheet->getStyleByColumnAndRow($i,2)->getNumberFormat()
+                        ->setFormatCode(PHPExcel_Style_NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED1);
+                }
+            }
+            $rows=$report['rows'];
+            if($kind!=='variation' && $report['totals'])$rows[]=$report['totals'];
+            if($kind==='variation' && $rows) {
+                foreach($keys as $i=>$key) {
+                    if(substr($key,-4)===' USD') {
+                        $column=PHPExcel_Cell::stringFromColumnIndex($i);
+                        $range=$column.($headerRow+1).':'.$column.($headerRow+count($rows));
+                        $sheet->getStyle($range)
+                            ->getNumberFormat()->setFormatCode(PHPExcel_Style_NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED1);
+                    }
+                }
+            }
             if($kind==='logs') {
                 $detailSheet=$book->createSheet();
                 $detailSheet->setTitle('Capture detail');
@@ -279,9 +302,13 @@ class Hus extends CI_Controller {
 
             foreach($rows as $n=>$row) foreach($keys as $i=>$key) {
                 $v=isset($row[$key])?$row[$key]:'';
-                if($report['round'] && in_array($key,$report['numeric'],true) && is_numeric($v)){$rounded=ceil((float)$v);$v=$rounded==0?'0':(string)$rounded;}
+                if($kind==='variation' && in_array($key,$report['numeric'],true)) {
+                    $value=substr($key,-4)===' USD'?$v:ceil($v);
+                    $sheet->setCellValueExplicitByColumnAndRow($i,$n+$headerRow+1,$value,PHPExcel_Cell_DataType::TYPE_NUMERIC);
+                    continue;
+                }
                 // Explicit strings preserve leading zeros, identifiers and neutralize Excel formula injection.
-                $sheet->setCellValueExplicitByColumnAndRow($i,$n+2,(string)$v,PHPExcel_Cell_DataType::TYPE_STRING);
+                $sheet->setCellValueExplicitByColumnAndRow($i,$n+$headerRow+1,(string)$v,PHPExcel_Cell_DataType::TYPE_STRING);
             }
             if(isset($report['units']) && $report['units']) {
                 $detail=$book->createSheet();$detail->setTitle('HUs');$keys=array_keys($report['units'][0]);

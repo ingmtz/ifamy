@@ -224,25 +224,53 @@ async function playScanSound(name){
 if(scannerInput){initScanAudio();scanPrompt();startCamera();}
 
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
-const money=v=>'$'+Math.ceil(Number(v||0)).toLocaleString('en-US');
+const usdFormatter=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2});
+const money=v=>usdFormatter.format(Number(v||0));
 const integer=v=>Math.ceil(Number(v||0)).toLocaleString('en-US');
 let variationPage=0,variationSize=25,variationSort='Item Code',variationAscending=true;
 function reportActions(container){const bar=el('div',undefined,'report-actions');const excel=el('a','Excel','button secondary small');excel.href=cfg.base+'export/'+cfg.page;const print=el('button','Print','secondary small');print.type='button';print.onclick=()=>window.print();bar.append(excel,print);container.append(bar);return bar;}
 function renderVariation(rows){
  const container=$('report');container.replaceChildren();const actions=reportActions(container);const select=el('select');select.setAttribute('aria-label','Filas por página');for(const count of [10,25,50,-1]){const option=el('option',count===-1?'Mostrar todos':count+' filas');option.value=count;option.selected=count===variationSize;select.append(option);}select.onchange=()=>{variationSize=Number(select.value);variationPage=0;renderReport();};actions.append(select);
  const wrap=el('div',undefined,'table-wrap');const t=el('table',undefined,'reference-variation');t.id='variationtable';const head=el('thead');const totals=report.totals;
+ const columns=Object.entries(report.columns);
  const top=el('tr');const pc=Number(totals['On Hand USD'])?Math.min(100,Number(totals['Counted USD'])/Number(totals['On Hand USD'])*100):0;
- const progress=el('th','Progress: '+Math.ceil(pc)+'%','variation-progress');progress.colSpan=2;top.append(progress);
- for(const [label,key,cls,span]of [['On hand','On Hand USD','onhand',3],['Counted','Counted USD','counted',1],['Variation','Variation USD','variation',1]]){const h=el('th',label,cls);h.colSpan=span;const amount=el('th',money(totals[key]),cls+' number'+(key==='Variation USD'&&Number(totals[key])<0?' negative':''));top.append(h,amount);}head.append(top);
- const columns=[['Item Code','Item code'],['Description','Description'],['On Hand','Quantity'],['Unit Price USD','Unit price USD'],['On Hand USD','Extended USD'],['Counted','Quantity'],['Counted USD','Extended USD'],['Variation','Quantity'],['Variation USD','Extended USD']];
+ const progress=el('th','Progress: '+Math.ceil(pc)+'%','variation-progress');
+ progress.colSpan=columns.length-2*Object.keys(report.groups).length;top.append(progress);
+ const groupStyles=['onhand','counted','variation','variation'];
+ Object.entries(report.groups).forEach(([key,label],index)=>{
+  const cls=groupStyles[index];
+  const negative=key==='Variation USD'&&Number(totals[key])<0?' negative':'';
+  top.append(el('th',label,cls),el('th',money(totals[key]),cls+' number'+negative));
+ });
+ head.append(top);
  const titles=el('tr');columns.forEach(([key,label])=>{const th=el('th');const sort=el('button',label,'column-sort');sort.onclick=()=>{variationAscending=variationSort===key?!variationAscending:true;variationSort=key;renderReport();};th.append(sort);titles.append(th);});head.append(titles);t.append(head);
  const sorted=[...rows].sort((a,b)=>{const av=a[variationSort]??'',bv=b[variationSort]??'';return (report.numeric.includes(variationSort)?Number(av)-Number(bv):String(av).localeCompare(String(bv)))*(variationAscending?1:-1);});
  const pages=variationSize===-1?1:Math.max(1,Math.ceil(rows.length/variationSize));variationPage=Math.min(variationPage,pages-1);const visible=variationSize===-1?sorted:sorted.slice(variationPage*variationSize,(variationPage+1)*variationSize);
- const body=el('tbody');visible.forEach(row=>{const tr=el('tr');columns.forEach(([k],i)=>{const value=row[k];const td=el('td',i<2?String(value??''):(k.endsWith('USD')?money(value):integer(value)),i>=2?'number':'');if(k==='Variation USD'&&Number(value)<0)td.classList.add('negative');if(i===0){const b=el('button',String(value),'item-detail');b.onclick=()=>showItem(row['Item Code']);td.replaceChildren(b);}tr.append(td);});body.append(tr);});t.append(body);
- const foot=el('tfoot'),tr=el('tr'),label=el('th','Totals');label.colSpan=2;tr.append(label);for(let i=2;i<columns.length;i++){const k=columns[i][0];const td=el('th',k==='Unit Price USD'?'':(k.endsWith('USD')?money(totals[k]):integer(totals[k])),'number');if(k==='On Hand'||k==='Counted')td.classList.add('quantity-total');if(k==='On Hand USD'||k==='Counted USD')td.classList.add('amount-total');if(k==='Variation USD')td.classList.add(Number(totals[k])<0?'negative':'variation');tr.append(td);}foot.append(tr);t.append(foot);wrap.append(t);container.append(wrap);
+ const body=el('tbody');
+ visible.forEach(row=>{
+  const tr=el('tr');
+  columns.forEach(([key])=>{
+   const value=row[key],numeric=report.numeric.includes(key);
+   const text=numeric?(key.endsWith('USD')?money(value):integer(value)):String(value??'');
+   const td=el('td',text,numeric?'number':'');
+   if(key==='Variation USD'&&Number(value)<0)td.classList.add('negative');
+   if(key==='Item Code'&&row.HU){
+    const button=el('button',text,'item-detail');
+    button.onclick=()=>showItem(row.HU,value);
+    td.replaceChildren(button);
+   }
+   tr.append(td);
+  });
+  body.append(tr);
+ });
+ if(!visible.length){
+  const tr=el('tr'),td=el('td','Sin registros.','empty');
+  td.colSpan=columns.length;tr.append(td);body.append(tr);
+ }
+ t.append(body);wrap.append(t);container.append(wrap);
  const pager=el('div',undefined,'report-actions');pager.append(el('span',`${rows.length} registros · Página ${variationPage+1} de ${pages}`));for(const [text,delta]of [['Anterior',-1],['Siguiente',1]]){const b=el('button',text,'secondary small');b.disabled=delta<0?variationPage===0:variationPage>=pages-1;b.onclick=()=>{variationPage+=delta;renderReport();};pager.append(b);}container.append(pager);
 }
-async function showItem(code){try{const data=await api('report/total');showDetails('Detail data · '+code,data.rows.filter(r=>r['Item Code']===code));}catch(e){notice(e.message,true);}}
+async function showItem(hu,code){try{const data=await api('report/total');showDetails('Detail data · '+hu+' · '+code,data.rows.filter(r=>r.HU===hu&&r['Item Code']===code));}catch(e){notice(e.message,true);}}
 function showDetails(title,rows){const dialog=el('dialog',undefined,'report-detail');const close=el('button','Cerrar','secondary');close.onclick=()=>dialog.close();const target=el('div');dialog.append(el('h2',title),close,target);document.body.append(dialog);table(rows,target);dialog.addEventListener('close',()=>dialog.remove());dialog.showModal();}
 let schedule=null,progressWarehouse='';
 function timeNumber(value){const [h,m]=value.split(':').map(Number);return h+m/60;}

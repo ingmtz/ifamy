@@ -2,6 +2,7 @@
  defined('BASEPATH') OR exit('No direct script access allowed');
 /** HUS-only adapter. Source tables retained; no TAG source participates in HUS reports. */
 class Pits_hus_model extends CI_Model {
+    private const HU_NOT_FOUND = 'HU not found / HU no encontrado.';
     private function q($sql, $args=array()) {
         $q=$this->db->query($sql,$args);
         if($q===false) throw new RuntimeException('Database operation failed');
@@ -30,7 +31,7 @@ class Pits_hus_model extends CI_Model {
     }
     public function inspect($hu) {
         $rows=$this->details($hu);
-        if(!$rows) throw new DomainException('HU not found / HU no encontrado.');
+        if(!$rows) throw new DomainException(self::HU_NOT_FOUND);
         $header=$this->q('SELECT * FROM pits_hu_captures WHERE hu=?',array($hu))->row_array();
         return array('rows'=>$rows,'capture'=>$header?:null,'revision'=>hash('sha256',json_encode($rows)));
     }
@@ -41,7 +42,7 @@ class Pits_hus_model extends CI_Model {
             if(!$locs) throw new DomainException('Location not found / Locación no encontrada.');
             // Indexed row lock precedes state check. Concurrent requests serialize on the SAME HU.
             $items=$this->rows('SELECT Id,tag,status,qty,warehouse FROM hus WHERE tag=? ORDER BY Id FOR UPDATE',array($hu));
-            if(!$items) throw new DomainException('HU not found / HU no encontrado.');
+            if(!$items) throw new DomainException(self::HU_NOT_FOUND);
             $hu=$items[0]['tag']; // Persist the canonical imported identifier, not scanner casing.
             $warehouses=array_values(array_unique(array_column($locs,'wh')));
             if(count($warehouses)>1) {
@@ -113,7 +114,7 @@ class Pits_hus_model extends CI_Model {
         if(!$row) throw new DomainException('Detail not found.');
         return array('row'=>$row,'revision'=>hash('sha256',json_encode($row)));
     }
-    private function variation() {
+    private function itemVariation() {
         return $this->rows("SELECT i.itemcode AS `Item Code`,COALESCE(m.description,'') AS Description,
             COALESCE(p.onhand,0) AS `On Hand`,COALESCE(m.cost_price,0) AS `Unit Price USD`,
             COALESCE(p.onhand,0)*COALESCE(m.cost_price,0) AS `On Hand USD`,COALESCE(c.counted,0) AS Counted,
@@ -128,13 +129,110 @@ class Pits_hus_model extends CI_Model {
             LEFT JOIN (SELECT itemcode,SUM(qty) counted FROM hus WHERE status='Used' GROUP BY itemcode) c ON c.itemcode=i.itemcode
             WHERE i.itemcode IS NOT NULL ORDER BY i.itemcode");
     }
+    private function variationReport() {
+        $columns = array(
+            'Storage location'=>'Storage location', 'HU'=>'HU', 'Location'=>'Location',
+            'Item Code'=>'Item code', 'Description'=>'Description', 'Unit Price USD'=>'Unit price USD',
+            'On Hand'=>'Quantity', 'On Hand USD'=>'Extended USD',
+            'Counted'=>'Quantity', 'Counted USD'=>'Extended USD',
+            'Variation'=>'Quantity', 'Variation USD'=>'Extended USD',
+            'Absolute Variation'=>'ABS Qty', 'Absolute Variation USD'=>'ABS Extended'
+        );
+        $groups = array('On Hand USD'=>'Carga', 'Counted USD'=>'Contado',
+            'Variation USD'=>'Var', 'Absolute Variation USD'=>'Var ABS');
+
+        // The imported quantities remain available even after a correction changes a captured item.
+        $entries = $this->rows("WITH entries AS (
+            SELECT COALESCE(NULLIF(TRIM(hu),''),'') COLLATE utf8mb4_0900_ai_ci AS hu,
+                   material COLLATE utf8mb4_0900_ai_ci AS itemcode, wh, location,
+                   material_description AS description, qty, cost_price AS imported_cost, 0 AS counted
+            FROM rawdata WHERE NULLIF(TRIM(material),'') IS NOT NULL
+            UNION ALL
+            SELECT CONVERT(COALESCE(NULLIF(TRIM(tag),''),'') USING utf8mb4) COLLATE utf8mb4_0900_ai_ci,
+                   CONVERT(itemcode USING utf8mb4) COLLATE utf8mb4_0900_ai_ci,
+                   warehouse, location, description, qty, NULL, 1
+            FROM hus WHERE status='Used' AND NULLIF(TRIM(itemcode),'') IS NOT NULL
+            UNION ALL
+            SELECT '', CONVERT(p.itemcode USING utf8mb4) COLLATE utf8mb4_0900_ai_ci,
+                   NULL, NULL, NULL, p.onhand, NULL, 0
+            FROM perpetuo p WHERE NULLIF(TRIM(p.itemcode),'') IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM rawdata r WHERE r.material=CONVERT(p.itemcode USING utf8mb4) COLLATE utf8mb4_0900_ai_ci
+            )
+        )
+        SELECT e.*, DENSE_RANK() OVER (ORDER BY e.hu,e.itemcode) AS row_id,
+               DENSE_RANK() OVER (ORDER BY e.hu) AS hu_id,
+               m.description AS master_description, COALESCE(m.cost_price,e.imported_cost,0) AS cost_price,
+               c.location AS scanned_location
+        FROM entries e
+        LEFT JOIN (SELECT itemcode,MAX(description) description,MAX(cost_price) cost_price
+                   FROM masterdata GROUP BY itemcode) m ON m.itemcode=CONVERT(e.itemcode USING latin1)
+        LEFT JOIN pits_hu_captures c ON c.hu=CONVERT(e.hu USING utf8mb3) COLLATE utf8mb3_general_ci
+        ORDER BY e.itemcode,e.hu,e.counted");
+
+        $lines = array();
+        $legacyLocations = array();
+        foreach ($entries as $entry) {
+            $id = $entry['row_id'];
+            if (!isset($lines[$id])) {
+                $lines[$id] = array(
+                    'HU'=>$entry['hu'], 'Item Code'=>$entry['itemcode'],
+                    'Description'=>$entry['master_description'] ?: ($entry['description'] ?? ''),
+                    'Unit Price USD'=>(float)$entry['cost_price'], 'On Hand'=>0.0, 'Counted'=>0.0,
+                    'warehouses'=>array(), 'counted_warehouses'=>array(), 'locations'=>array(),
+                    'scanned_location'=>$entry['scanned_location'], 'hu_id'=>$entry['hu_id']
+                );
+            }
+            $line = &$lines[$id];
+            $line[$entry['counted'] ? 'Counted' : 'On Hand'] += (float)$entry['qty'];
+            if ($entry['wh'] !== null && $entry['wh'] !== '') {
+                $line[$entry['counted'] ? 'counted_warehouses' : 'warehouses'][$entry['wh']] = true;
+            }
+            if ($entry['location'] !== null && $entry['location'] !== '') {
+                if ($entry['counted'] && $entry['hu'] !== '') {
+                    $legacyLocations[$entry['hu_id']][$entry['location']] = true;
+                } else {
+                    $line['locations'][$entry['location']] = true;
+                }
+            }
+            unset($line);
+        }
+
+        $rows = array();
+        $totals = array_fill_keys(array_keys($groups),0.0);
+        foreach ($lines as $line) {
+            $warehouses = array_keys($line['warehouses'] ?: $line['counted_warehouses']);
+            $locations = array_keys($legacyLocations[$line['hu_id']] ?? $line['locations']);
+            sort($warehouses, SORT_STRING);
+            sort($locations, SORT_STRING);
+            $line['Storage location'] = implode(' / ', $warehouses);
+            $scanned = $line['scanned_location'];
+            $line['Location'] = $scanned !== null && $scanned !== '' ? $scanned : implode(' / ', $locations);
+            $line['Variation'] = $line['Counted'] - $line['On Hand'];
+            foreach (array('On Hand','Counted','Variation') as $key) {
+                $line[$key.' USD'] = $line[$key] * $line['Unit Price USD'];
+            }
+            $line['Absolute Variation'] = abs($line['Variation']);
+            $line['Absolute Variation USD'] = abs($line['Variation USD']);
+            foreach ($totals as $key=>$total) $totals[$key] = $total + $line[$key];
+            $rows[] = array_replace(array_fill_keys(array_keys($columns),''),array_intersect_key($line,$columns));
+        }
+        return array('rows'=>$rows,'totals'=>$totals,'columns'=>$columns,'groups'=>$groups,
+            'round'=>true,'numeric'=>array_slice(array_keys($columns),5));
+    }
     public function report($kind) {
-        if($kind==='variation') {
-            $rows=$this->variation();$totals=array('Item Code'=>'TOTAL','Description'=>'');
-            $numeric=array('On Hand','On Hand USD','Counted','Counted USD','Variation','Variation USD','Absolute Variation','Absolute Variation USD');
-            foreach($numeric as $k) $totals[$k]=0;
-            foreach($rows as $row) foreach($numeric as $k) $totals[$k]+=(float)$row[$k];
-            return array('rows'=>$rows,'totals'=>$totals,'round'=>true,'numeric'=>array_merge($numeric,array('Unit Price USD')));
+        if($kind==='variation') return $this->variationReport();
+        if($kind==='unknown-hus') {
+            $rows = $this->rows("SELECT e.hu AS HU,
+                JSON_UNQUOTE(JSON_EXTRACT(e.detail,'$.location')) AS Location,
+                u.name AS Usuario,e.created_at AS `Fecha y hora`,e.correlation AS Referencia
+                FROM pits_hu_events e LEFT JOIN users u ON u.Id=e.user_id
+                WHERE e.action='capture' AND e.outcome='rejected' AND e.hu IS NOT NULL
+                AND CASE WHEN JSON_VALID(e.detail)
+                    THEN JSON_UNQUOTE(JSON_EXTRACT(e.detail,'$.reason')) END=?
+                ORDER BY e.id DESC", array(self::HU_NOT_FOUND));
+            $keys = array('HU','Location','Usuario','Fecha y hora','Referencia');
+            return array('rows'=>$rows,'totals'=>null,'columns'=>array_combine($keys,$keys),
+                'round'=>false,'numeric'=>array());
         }
         if($kind==='progress') {
             $areaDescription="CASE WHEN a.wh IS NOT NULL THEN a.description WHEN w.description_count=1 THEN w.description WHEN COALESCE(w.description_count,0)=0 THEN s.area_description END";
@@ -202,7 +300,7 @@ class Pits_hus_model extends CI_Model {
         elseif($kind==='typeraw') {
             $map=$this->rows("SELECT material,GROUP_CONCAT(DISTINCT type_raw ORDER BY type_raw SEPARATOR ' / ') type_raw FROM rawtype GROUP BY material");
             $types=array_column($map,'type_raw','material');$group=array();
-            foreach($this->variation() as $r) {
+            foreach($this->itemVariation() as $r) {
                 $t=isset($types[$r['Item Code']])?$types[$r['Item Code']]:'Unclassified';
                 if(!isset($group[$t])) $group[$t]=array('Type Raw'=>$t,'On Hand USD'=>0,'Counted USD'=>0,'Variation USD'=>0);
                 foreach(array('On Hand USD','Counted USD','Variation USD') as $k) $group[$t][$k]+=(float)$r[$k];
